@@ -7,6 +7,7 @@ make no database calls.
 
 import base64
 import binascii
+import ipaddress
 import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -31,14 +32,41 @@ MAX_ID = 2**63 - 1
 HONEYPOT_PLACEHOLDER = "[honeypot]"
 
 
+# How an IPv4 address's numbers may be written apart: dots, or the dashes and underscores of
+# reverse-DNS names (203-0-113-5.dyn.example.net). Each number may be zero-padded (203.000.113.005).
+_IPV4_SEPARATOR = "[._-]"
+_IPV4_NUMBER = "0*{}"
+_HEX_PREFIX = "0x0*"
+# Between a pattern's alternatives.
+_OR = "|"
+
+
+def _address_pattern(address: str) -> str:
+    """The pattern that finds `address`. A name is found anywhere, even followed by digits, as in
+    a password made from it (`<name>2025`). An IP address is never found inside a longer number,
+    and an IPv4 address is also found in its other spellings, which scanners send in Host headers
+    and the host's reverse-DNS name contains: zero-padded or dash-separated numbers, and the
+    address as one decimal or hexadecimal number."""
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return re.escape(address)
+    if isinstance(ip, ipaddress.IPv6Address):
+        spellings = [re.escape(address)]
+    else:
+        numbers = _IPV4_SEPARATOR.join(_IPV4_NUMBER.format(n) for n in ip.packed)
+        spellings = [numbers, str(int(ip)), f"{_HEX_PREFIX}{int(ip):x}"]
+    return f"(?<![0-9])(?:{_OR.join(spellings)})(?![0-9])"
+
+
 def honeypot_pattern(addresses: Iterable[str]) -> re.Pattern[str]:
-    """Any of `addresses`, ignoring case, but not as part of a longer number: 203.0.113.5 is not
-    found in 203.0.113.50 or 1203.0.113.5. Nothing else bounds a match, so a domain is found after
-    `%2F` in an encoded URL, and inside a longer name (`www.<domain>`), which hides that name too.
-    Longest first, so a name wins over a shorter one it contains."""
+    """Any of `addresses`, ignoring case (`_address_pattern`): 203.0.113.5 is not found in
+    203.0.113.50 or 1203.0.113.5. Nothing else bounds a match, so a domain is found after `%2F` in
+    an encoded URL, and inside a longer name (`www.<domain>`), which hides that name too. Longest
+    first, so a name wins over a shorter one it contains."""
     longest_first = sorted(addresses, key=len, reverse=True)
-    alternatives = "|".join(map(re.escape, longest_first))
-    return re.compile(f"(?<![0-9])(?:{alternatives})(?![0-9])", re.IGNORECASE)
+    alternatives = _OR.join(map(_address_pattern, longest_first))
+    return re.compile(alternatives, re.IGNORECASE)
 
 
 HONEYPOT = honeypot_pattern(settings.HONEYPOT_ADDRESSES)
