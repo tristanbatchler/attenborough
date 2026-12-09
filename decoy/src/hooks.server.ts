@@ -16,6 +16,20 @@ const API_TIMEOUT_MS = 2000;
 // also strips the suffix from `event.url` before this hook runs, so check the raw path.
 const SVELTEKIT_DATA_SUFFIX = '__data.json';
 
+/**
+ * The path as SvelteKit decodes it to route it, or null if it can't: a path with a percent-encoded
+ * byte that isn't UTF-8 (`/%c0`, the overlong `%c0%af` of traversal probes), which SvelteKit
+ * answers with its own error page, a giveaway. nginx passes such a path on, so it gets the
+ * catch-all's 404. (Returning the result keeps the bundler from dropping the call as unused.)
+ */
+function decodedPath(pathname: string): string | null {
+	try {
+		return decodeURI(pathname);
+	} catch {
+		return null;
+	}
+}
+
 // Fail at startup, not on the first request that needs the API.
 export const init: ServerInit = () => {
 	apiBaseUrl();
@@ -96,7 +110,10 @@ export const handle: Handle = async ({ event, resolve }) => {
 		response = nginxError(constants.HTTP_STATUS_FORBIDDEN);
 	} else if (verdict.response !== null) {
 		response = await ruleResponse(verdict.response);
-	} else if (visit.path.endsWith(SVELTEKIT_DATA_SUFFIX)) {
+	} else if (
+		visit.path.endsWith(SVELTEKIT_DATA_SUFFIX) ||
+		decodedPath(event.url.pathname) === null
+	) {
 		response = nginxError(constants.HTTP_STATUS_NOT_FOUND);
 	} else {
 		response = await resolve(event);
