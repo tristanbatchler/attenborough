@@ -14,11 +14,14 @@ VALUES (
 -- decoy pretends to accept (was_fake_success) a login into an installed account, or into an author's
 -- with their weak password (`author_password`, ingest.py), but only if WordPress `checked` it at
 -- all. Returns that, and whether the login named an installed account at all, whatever the password.
+-- Only installs from public addresses count: one from a private address is the project's own test
+-- (is_public_address), and must not leave a working account for visitors to find.
 -- name: CreateCredentialStuffingAttempt :one
 WITH opened AS (
     SELECT id FROM install_attempts
     WHERE (username = sqlc.arg(username) OR email = sqlc.arg(username))
       AND password = sqlc.arg(password)
+      AND is_public_address(ip_address)
     ORDER BY attempted_at DESC, id DESC
     LIMIT 1
 )
@@ -36,7 +39,8 @@ RETURNING
     was_fake_success,
     EXISTS (
         SELECT 1 FROM install_attempts
-        WHERE username = sqlc.arg(username) OR email = sqlc.arg(username)
+        WHERE (username = sqlc.arg(username) OR email = sqlc.arg(username))
+          AND is_public_address(ip_address)
     ) AS known_account;
 
 -- name: CreateInstallAttempt :one
