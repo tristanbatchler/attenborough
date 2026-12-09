@@ -40,6 +40,8 @@ TOO_BIG_BODY = base64.b64encode(bytes(1024 * 1024 + 1)).decode()
 TOO_LONG_CREDENTIAL = FILLER * (1024 * 1024 + 1)
 # An address from TEST-NET-1 (RFC 5737), never a real visitor.
 TEST_IP = "192.0.2.1"
+# The project's own LAN, where an admin testing the decoy comes from (is_public_address).
+PRIVATE_IP = "192.168.20.1"
 XMLRPC_PATH = "/xmlrpc.php"
 AUTHOR = "axespinner"
 
@@ -187,6 +189,29 @@ async def test_only_an_installed_account_with_its_own_password_opens(
         assert await outcome(email, password) == (True, True)
         assert await outcome(username, "wrong") == (False, True)
         assert await outcome("test-someone-else", password) == (False, False)
+
+
+@pytest.mark.anyio
+async def test_an_install_from_a_private_address_opens_nothing(
+    db_conn: AsyncConnection,
+):
+    username, password = "test-own-install", "test"
+    async with db_conn.transaction(force_rollback=True):
+        _ = await queries.create_install_attempt(
+            db_conn,
+            ip_address=PRIVATE_IP,
+            path=INSTALL_PATH,
+            site_title="",
+            username=username,
+            email="test@example.net",
+            password=password,
+            password_generated=False,
+        )
+        attempt = Credentials(username=username, password=password)
+        recorded = await record_login(
+            db_conn, TEST_IP, LOGIN_PATH, attempt, checked=True
+        )
+        assert (recorded.was_fake_success, recorded.known_account) == (False, False)
 
 
 def test_each_author_always_has_the_same_weak_password_and_nobody_else_has_one():

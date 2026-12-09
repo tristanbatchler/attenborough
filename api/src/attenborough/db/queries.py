@@ -477,6 +477,7 @@ WITH opened AS (
     SELECT id FROM install_attempts
     WHERE (username = %(p3)s OR email = %(p3)s)
       AND password = %(p4)s
+      AND is_public_address(ip_address)
     ORDER BY attempted_at DESC, id DESC
     LIMIT 1
 )
@@ -494,7 +495,8 @@ RETURNING
     was_fake_success,
     EXISTS (
         SELECT 1 FROM install_attempts
-        WHERE username = %(p3)s OR email = %(p3)s
+        WHERE (username = %(p3)s OR email = %(p3)s)
+          AND is_public_address(ip_address)
     ) AS known_account
 """
 
