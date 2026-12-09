@@ -7,6 +7,7 @@ from __future__ import annotations
 __all__: collections.abc.Sequence[str] = (
     "AuditAction",
     "EventKind",
+    "Exploit",
     "PathCategory",
     "RouterGroup",
 )
@@ -31,6 +32,23 @@ class EventKind(enum.StrEnum):
     HIT = "hit"
     LOGIN_ATTEMPT = "login_attempt"
     INSTALL_ATTEMPT = "install_attempt"
+
+
+class Exploit(enum.StrEnum):
+    REACT2SHELL = "react2shell"
+    PHP_CGI_INJECTION = "php_cgi_injection"
+    LOG4SHELL = "log4shell"
+    OGNL_INJECTION = "ognl_injection"
+    SPRING_GATEWAY_SPEL = "spring_gateway_spel"
+    LARAVEL_IGNITION = "laravel_ignition"
+    TOMCAT_JSP_UPLOAD = "tomcat_jsp_upload"
+    PHPUNIT_EVAL_STDIN = "phpunit_eval_stdin"
+    TPLINK_LUCI = "tplink_luci"
+    GPON_ROUTER = "gpon_router"
+    MOZI_DROPPER = "mozi_dropper"
+    SHELL_DROPPER = "shell_dropper"
+    XXE = "xxe"
+    PATH_TRAVERSAL = "path_traversal"
 
 
 class PathCategory(enum.StrEnum):

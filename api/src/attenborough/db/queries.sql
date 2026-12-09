@@ -478,6 +478,24 @@ WHERE id = sqlc.arg(id) AND router_group = sqlc.arg(router_group) AND is_public_
 -- name: CategorisePath :one
 SELECT path_category(sqlc.arg(path)::TEXT) AS category;
 
+-- The exploit exploit_name() finds in a request (src/tests/test_exploits.py), and in a hit (the
+-- hit's page). No row when there is none: sqlc types a function's result as never NULL.
+-- name: NameExploit :one
+SELECT exploit FROM (
+    SELECT exploit_name(
+        sqlc.arg(method)::TEXT, sqlc.arg(path)::TEXT, sqlc.narg(query)::TEXT, sqlc.narg(body)::BYTEA
+    ) AS exploit
+) named
+WHERE exploit IS NOT NULL;
+
+-- name: GetHitExploit :one
+SELECT exploit FROM (
+    SELECT exploit_name(method, path, query, body) AS exploit
+    FROM telemetry_hits
+    WHERE id = sqlc.arg(id)
+) named
+WHERE exploit IS NOT NULL;
+
 -- What one IP address did, in numbers (running totals, see schema.sql); no row if it did nothing.
 -- name: GetIpActivity :one
 SELECT
@@ -557,6 +575,35 @@ FROM visits v
 JOIN categories c USING (path)
 GROUP BY c.category
 ORDER BY requests DESC, c.category;
+
+-- The known exploits requests carried since a time (exploit_name, schema.sql), with the latest
+-- request carrying each.
+-- name: CountExploitsSince :many
+SELECT
+    exploit, count(*) AS requests, count(DISTINCT ip_address) AS addresses,
+    max(occurred_at)::TIMESTAMPTZ AS last_seen_at,
+    (array_agg(id ORDER BY occurred_at DESC, id DESC))[1]::BIGINT AS latest_hit_id
+FROM (
+    SELECT id, ip_address, occurred_at, exploit_name(method, path, query, body) AS exploit
+    FROM telemetry_hits
+    WHERE router_group = 'honeypot' AND is_public_address(ip_address)
+      AND occurred_at >= sqlc.arg(since)::TIMESTAMPTZ
+) named
+WHERE exploit IS NOT NULL
+GROUP BY exploit
+ORDER BY addresses DESC, requests DESC, exploit;
+
+-- Requests since a time whose path, query or body may name a downloader (patterns.py extracts the
+-- addresses they fetch), newest first, at most `limit`.
+-- name: ListDownloaderRequestsSince :many
+SELECT id, ip_address, occurred_at, path, query, body
+FROM telemetry_hits
+WHERE router_group = 'honeypot' AND is_public_address(ip_address)
+  AND occurred_at >= sqlc.arg(since)::TIMESTAMPTZ
+  AND path || ' ' || coalesce(query, '') || ' ' || encode(coalesce(body, ''::BYTEA), 'escape')
+      ~* '(wget|curl|tftp)'
+ORDER BY occurred_at DESC, id DESC
+LIMIT sqlc.arg(max_rows);
 
 -- name: TopPathsSince :many
 SELECT path, path_category(path) AS category, requests, addresses FROM (

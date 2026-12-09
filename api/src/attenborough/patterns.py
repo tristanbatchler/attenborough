@@ -10,15 +10,17 @@ The page is public and its queries read many rows, so the figures are computed a
 REFRESH_INTERVAL and served from memory in between (`latest_patterns`).
 """
 
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime, time, timedelta
+from urllib.parse import unquote_plus
 
 from psycopg import AsyncConnection
 from pydantic import BaseModel
 
 from attenborough.db import queries
-from attenborough.db.enums import PathCategory
-from attenborough.events import hide_honeypot
+from attenborough.db.enums import Exploit, PathCategory
+from attenborough.events import decode_body, hide_honeypot
 
 WINDOW_DAYS = 7
 REFRESH_INTERVAL = timedelta(minutes=5)
@@ -37,6 +39,22 @@ MIN_TOOLKIT_PATHS = 5
 MAX_TOOLKIT_ADDRESSES = 12
 TOOLKIT_EXAMPLE_PATHS = 8
 MAP_PLACES = 1000
+TOP_DOWNLOADS = 15
+# The most requests naming a downloader read for one computation, newest first: they are rare
+# (dozens a week), and each carries up to 64 KiB of body.
+MAX_DOWNLOADER_REQUESTS = 2000
+
+# A command that downloads something, and the URL it fetches, once the request is decoded: wget,
+# curl, tftp or busybox, then within a few words, a URL. ${IFS}, the shell's separator, stands in
+# for spaces where a payload can't have any. A URL ends at a `+`, a space in a form body read
+# before decoding.
+DOWNLOADER_URL = re.compile(
+    r"\b(?:wget|curl|tftp|busybox)\b[^;|&\n]{0,80}?((?:https?|ftp)://[^\s;|&<>\"'`)\\+]+)",
+    re.IGNORECASE,
+)
+SHELL_SEPARATOR = "${IFS}"
+# The group of DOWNLOADER_URL that is the URL.
+URL_GROUP = 1
 
 
 class Totals(BaseModel):
@@ -137,6 +155,27 @@ class MapPlace(BaseModel):
     addresses: int
 
 
+class ExploitCount(BaseModel):
+    """A known exploit requests carried (exploit_name, schema.sql), and the latest of them."""
+
+    exploit: Exploit
+    requests: int
+    addresses: int
+    last_seen_at: datetime
+    latest_hit_id: int
+
+
+class DownloadUrl(BaseModel):
+    """A URL that commands in visitors' payloads tried to download, usually malware to run. Shown
+    as text, never as a link."""
+
+    url: str
+    requests: int
+    addresses: int
+    last_seen_at: datetime
+    latest_hit_id: int
+
+
 class Patterns(BaseModel):
     computed_at: datetime
     # The first moment the windowed figures (categories to passwords) count from.
@@ -154,6 +193,8 @@ class Patterns(BaseModel):
     longest_seen: list[AddressActivity]
     toolkits: list[Toolkit]
     places: list[MapPlace]
+    exploits: list[ExploitCount]
+    downloads: list[DownloadUrl]
 
 
 def window_days(today: date) -> list[date]:
@@ -215,6 +256,51 @@ async def _toolkit(conn: AsyncConnection, row: queries.ListToolkitsRow) -> Toolk
         addresses=list(row.addresses),
         example_paths=[hide_honeypot(path) for path in paths],
     )
+
+
+def download_urls(request: queries.ListDownloaderRequestsSinceRow) -> set[str]:
+    """The URLs that downloader commands in `request` fetch, decoded as the target would decode
+    them (percent-encoding, `+` for spaces, ${IFS}), each once."""
+    texts = [unquote_plus(request.path), unquote_plus(request.query or "")]
+    if request.body is not None:
+        body = decode_body(bytes(request.body))
+        texts += [body, unquote_plus(body)]
+    return {
+        match.group(URL_GROUP)
+        for text in texts
+        for match in DOWNLOADER_URL.finditer(text.replace(SHELL_SEPARATOR, " "))
+    }
+
+
+def top_downloads(
+    requests: Iterable[queries.ListDownloaderRequestsSinceRow],
+) -> list[DownloadUrl]:
+    """The URLs downloaders fetched, by addresses then requests. `requests` come newest first, so
+    each URL's first request is its latest."""
+    found: dict[str, tuple[int, set[str], datetime, int]] = {}
+    for request in requests:
+        for url in map(hide_honeypot, download_urls(request)):
+            count, addresses, last_seen_at, latest = found.get(
+                url, (0, set[str](), request.occurred_at, request.id_)
+            )
+            found[url] = (
+                count + 1,
+                addresses | {request.ip_address},
+                last_seen_at,
+                latest,
+            )
+    downloads = [
+        DownloadUrl(
+            url=url,
+            requests=count,
+            addresses=len(addresses),
+            last_seen_at=last_seen_at,
+            latest_hit_id=latest,
+        )
+        for url, (count, addresses, last_seen_at, latest) in found.items()
+    ]
+    downloads.sort(key=lambda d: (-d.addresses, -d.requests, d.url))
+    return downloads[:TOP_DOWNLOADS]
 
 
 async def compute_patterns(conn: AsyncConnection, now: datetime) -> Patterns:
@@ -317,6 +403,21 @@ async def compute_patterns(conn: AsyncConnection, now: datetime) -> Patterns:
             )
             for row in await queries.list_map_places(conn, limit=MAP_PLACES)
         ],
+        exploits=[
+            ExploitCount(
+                exploit=row.exploit,
+                requests=row.requests,
+                addresses=row.addresses,
+                last_seen_at=row.last_seen_at,
+                latest_hit_id=row.latest_hit_id,
+            )
+            for row in await queries.count_exploits_since(conn, since=since)
+        ],
+        downloads=top_downloads(
+            await queries.list_downloader_requests_since(
+                conn, since=since, max_rows=MAX_DOWNLOADER_REQUESTS
+            )
+        ),
     )
 
 

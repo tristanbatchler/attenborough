@@ -8,6 +8,7 @@ from __future__ import annotations
 __all__: collections.abc.Sequence[str] = (
     "BusiestAddressesRow",
     "CountCategoriesSinceRow",
+    "CountExploitsSinceRow",
     "CountRequestsPerHourSinceRow",
     "CreateCredentialStuffingAttemptRow",
     "GetActiveIpBanRow",
@@ -22,6 +23,7 @@ __all__: collections.abc.Sequence[str] = (
     "ListActiveRulesRow",
     "ListAppliedMigrationsRow",
     "ListAuditLogRow",
+    "ListDownloaderRequestsSinceRow",
     "ListIpBansRow",
     "ListIpEventsRow",
     "ListMapPlacesRow",
@@ -42,6 +44,7 @@ __all__: collections.abc.Sequence[str] = (
     "categorise_path",
     "configure_search",
     "count_categories_since",
+    "count_exploits_since",
     "count_install_logins",
     "count_login_attempts_since",
     "count_requests_per_hour_since",
@@ -61,6 +64,7 @@ __all__: collections.abc.Sequence[str] = (
     "drop_public_schema",
     "get_active_ip_ban",
     "get_hit",
+    "get_hit_exploit",
     "get_hits_by_ids",
     "get_install_attempts_by_ids",
     "get_ip_activity",
@@ -74,6 +78,7 @@ __all__: collections.abc.Sequence[str] = (
     "list_applied_migrations",
     "list_audit_log",
     "list_country_codes",
+    "list_downloader_requests_since",
     "list_install_login_ids",
     "list_ip_bans",
     "list_ip_events",
@@ -84,6 +89,7 @@ __all__: collections.abc.Sequence[str] = (
     "list_toolkits",
     "list_unlocated_addresses",
     "longest_seen_addresses",
+    "name_exploit",
     "prune_o_auth_states",
     "prune_sessions",
     "record_migration",
@@ -350,6 +356,27 @@ class CountCategoriesSinceRow(pydantic.BaseModel):
     category: enums.PathCategory
     requests: int
     addresses: int
+
+
+class CountExploitsSinceRow(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+
+    exploit: enums.Exploit
+    requests: int
+    addresses: int
+    last_seen_at: datetime.datetime
+    latest_hit_id: int
+
+
+class ListDownloaderRequestsSinceRow(pydantic.BaseModel):
+    model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
+
+    id_: int
+    ip_address: str
+    occurred_at: datetime.datetime
+    path: str
+    query: str | None
+    body: memoryview | None
 
 
 class TopPathsSinceRow(pydantic.BaseModel):
@@ -913,6 +940,24 @@ CATEGORISE_PATH: typing.Final[typing.LiteralString] = """-- name: CategorisePath
 SELECT path_category(%(p1)s::TEXT) AS category
 """
 
+NAME_EXPLOIT: typing.Final[typing.LiteralString] = """-- name: NameExploit :one
+SELECT exploit FROM (
+    SELECT exploit_name(
+        %(p1)s::TEXT, %(p2)s::TEXT, %(p3)s::TEXT, %(p4)s::BYTEA
+    ) AS exploit
+) named
+WHERE exploit IS NOT NULL
+"""
+
+GET_HIT_EXPLOIT: typing.Final[typing.LiteralString] = """-- name: GetHitExploit :one
+SELECT exploit FROM (
+    SELECT exploit_name(method, path, query, body) AS exploit
+    FROM telemetry_hits
+    WHERE id = %(p1)s
+) named
+WHERE exploit IS NOT NULL
+"""
+
 GET_IP_ACTIVITY: typing.Final[typing.LiteralString] = """-- name: GetIpActivity :one
 SELECT
     requests, distinct_paths, login_attempts, install_attempts, first_seen_at, last_seen_at,
@@ -988,6 +1033,33 @@ FROM visits v
 JOIN categories c USING (path)
 GROUP BY c.category
 ORDER BY requests DESC, c.category
+"""
+
+COUNT_EXPLOITS_SINCE: typing.Final[typing.LiteralString] = """-- name: CountExploitsSince :many
+SELECT
+    exploit, count(*) AS requests, count(DISTINCT ip_address) AS addresses,
+    max(occurred_at)::TIMESTAMPTZ AS last_seen_at,
+    (array_agg(id ORDER BY occurred_at DESC, id DESC))[1]::BIGINT AS latest_hit_id
+FROM (
+    SELECT id, ip_address, occurred_at, exploit_name(method, path, query, body) AS exploit
+    FROM telemetry_hits
+    WHERE router_group = 'honeypot' AND is_public_address(ip_address)
+      AND occurred_at >= %(p1)s::TIMESTAMPTZ
+) named
+WHERE exploit IS NOT NULL
+GROUP BY exploit
+ORDER BY addresses DESC, requests DESC, exploit
+"""
+
+LIST_DOWNLOADER_REQUESTS_SINCE: typing.Final[typing.LiteralString] = """-- name: ListDownloaderRequestsSince :many
+SELECT id, ip_address, occurred_at, path, query, body
+FROM telemetry_hits
+WHERE router_group = 'honeypot' AND is_public_address(ip_address)
+  AND occurred_at >= %(p1)s::TIMESTAMPTZ
+  AND path || ' ' || coalesce(query, '') || ' ' || encode(coalesce(body, ''::BYTEA), 'escape')
+      ~* '(wget|curl|tftp)'
+ORDER BY occurred_at DESC, id DESC
+LIMIT %(p2)s
 """
 
 TOP_PATHS_SINCE: typing.Final[typing.LiteralString] = """-- name: TopPathsSince :many
@@ -1617,6 +1689,20 @@ async def categorise_path(conn: ConnectionLike, *, path: str) -> enums.PathCateg
     return enums.PathCategory(row[0])
 
 
+async def name_exploit(conn: ConnectionLike, *, method: str, path: str, query: str | None, body: memoryview | None) -> enums.Exploit | None:
+    row = await (await conn.execute(NAME_EXPLOIT, {"p1": method, "p2": path, "p3": query, "p4": body})).fetchone()
+    if row is None:
+        return None
+    return enums.Exploit(row[0])
+
+
+async def get_hit_exploit(conn: ConnectionLike, *, id_: int) -> enums.Exploit | None:
+    row = await (await conn.execute(GET_HIT_EXPLOIT, {"p1": id_})).fetchone()
+    if row is None:
+        return None
+    return enums.Exploit(row[0])
+
+
 async def get_ip_activity(conn: ConnectionLike, *, ip_address: str) -> GetIpActivityRow | None:
     row = await (await conn.execute(GET_IP_ACTIVITY, {"p1": ip_address})).fetchone()
     if row is None:
@@ -1668,6 +1754,20 @@ def count_categories_since(conn: ConnectionLike, *, since: datetime.datetime) ->
         return CountCategoriesSinceRow(category=enums.PathCategory(row[0]), requests=row[1], addresses=row[2])
 
     return QueryResults(conn, COUNT_CATEGORIES_SINCE, _decode_hook, {"p1": since})
+
+
+def count_exploits_since(conn: ConnectionLike, *, since: datetime.datetime) -> QueryResults[CountExploitsSinceRow]:
+    def _decode_hook(row: psycopg.rows.TupleRow) -> CountExploitsSinceRow:
+        return CountExploitsSinceRow(exploit=enums.Exploit(row[0]), requests=row[1], addresses=row[2], last_seen_at=row[3], latest_hit_id=row[4])
+
+    return QueryResults(conn, COUNT_EXPLOITS_SINCE, _decode_hook, {"p1": since})
+
+
+def list_downloader_requests_since(conn: ConnectionLike, *, since: datetime.datetime, max_rows: int) -> QueryResults[ListDownloaderRequestsSinceRow]:
+    def _decode_hook(row: psycopg.rows.TupleRow) -> ListDownloaderRequestsSinceRow:
+        return ListDownloaderRequestsSinceRow(id_=row[0], ip_address=str(row[1]), occurred_at=row[2], path=row[3], query=row[4], body=memoryview(row[5]) if row[5] is not None else None)
+
+    return QueryResults(conn, LIST_DOWNLOADER_REQUESTS_SINCE, _decode_hook, {"p1": since, "p2": max_rows})
 
 
 def top_paths_since(conn: ConnectionLike, *, since: datetime.datetime, limit: int) -> QueryResults[TopPathsSinceRow]:

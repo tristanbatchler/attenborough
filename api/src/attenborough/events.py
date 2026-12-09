@@ -18,7 +18,7 @@ from pydantic import AwareDatetime, BaseModel, Field, TypeAdapter, ValidationErr
 
 from attenborough import settings
 from attenborough.db import models, queries
-from attenborough.db.enums import EventKind, PathCategory
+from attenborough.db.enums import EventKind, Exploit, PathCategory
 
 # The field that tells the event models apart. Each model's `kind` has no default: with one, it
 # would be optional in the OpenAPI schema, and the generated TypeScript couldn't narrow the union
@@ -134,6 +134,8 @@ class HitDetail(Hit):
     body: str | None
     # Whether only the start of the body was stored (body_size says how long it was).
     body_truncated: bool
+    # The known exploit the request carries, inferred from its payload (exploit_name, schema.sql).
+    exploit: Exploit | None
 
 
 class CanaryOrigin(BaseModel):
@@ -332,7 +334,7 @@ def hit_event(row: queries.GetHitsByIdsRow) -> HitEvent:
     )
 
 
-def hit_detail(row: queries.GetHitRow) -> HitDetail:
+def hit_detail(row: queries.GetHitRow, exploit: Exploit | None) -> HitDetail:
     return HitDetail(
         kind=EventKind.HIT,
         id=row.id_,
@@ -353,6 +355,7 @@ def hit_detail(row: queries.GetHitRow) -> HitDetail:
         },
         body=None if row.body is None else hide_honeypot(decode_body(bytes(row.body))),
         body_truncated=truncated(row.body, row.body_size),
+        exploit=exploit,
     )
 
 
