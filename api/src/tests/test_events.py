@@ -6,7 +6,7 @@ from psycopg import AsyncConnection
 
 from attenborough import events
 from attenborough.db import queries
-from attenborough.db.enums import EventKind, PathCategory, RouterGroup
+from attenborough.db.enums import EventKind, Exploit, PathCategory, RouterGroup
 from attenborough.events import (
     DISCRIMINATOR,
     HONEYPOT_PLACEHOLDER,
@@ -122,8 +122,10 @@ def test_a_hit_detail_has_its_headers_and_whole_body():
             category=PathCategory.WORDPRESS,
             banned=False,
             custom_response=False,
-        )
+        ),
+        Exploit.XXE,
     )
+    assert detail.exploit == Exploit.XXE
     assert detail.headers == {"host": "example.com", "x-evil": "<script>"}
     assert detail.body == decode_body(b"\xff" * 2000)
     assert (detail.body_size, detail.body_truncated) == (2000, False)
@@ -343,7 +345,8 @@ def test_every_text_a_visitor_sent_is_hidden_in(monkeypatch: pytest.MonkeyPatch)
             category=PathCategory.OTHER,
             banned=False,
             custom_response=False,
-        )
+        ),
+        None,
     )
     assert host not in hidden.model_dump_json()
 

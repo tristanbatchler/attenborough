@@ -194,7 +194,7 @@ async def get_hit(
     row = await queries.get_hit(db_conn, id_=hit_id, router_group=RouterGroup.HONEYPOT)
     if row is None:
         raise HTTPException(HTTPStatus.NOT_FOUND, "No such request.")
-    return hit_detail(row)
+    return hit_detail(row, await queries.get_hit_exploit(db_conn, id_=hit_id))
 
 
 @router.get("/installs/{install_id}")

@@ -229,6 +229,35 @@ export type DayActivity = {
 export type Direction = 'up' | 'down';
 
 /**
+ * DownloadUrl
+ *
+ * A URL that commands in visitors' payloads tried to download, usually malware to run. Shown
+ * as text, never as a link.
+ */
+export type DownloadUrl = {
+    /**
+     * Url
+     */
+    url: string;
+    /**
+     * Requests
+     */
+    requests: number;
+    /**
+     * Addresses
+     */
+    addresses: number;
+    /**
+     * Last Seen At
+     */
+    last_seen_at: string;
+    /**
+     * Latest Hit Id
+     */
+    latest_hit_id: number;
+};
+
+/**
  * EventPage
  *
  * One page of events, newest first.
@@ -248,6 +277,36 @@ export type EventPage = {
     locations: {
         [key: string]: IpLocation;
     };
+};
+
+/**
+ * Exploit
+ */
+export type Exploit = 'react2shell' | 'php_cgi_injection' | 'log4shell' | 'ognl_injection' | 'spring_gateway_spel' | 'laravel_ignition' | 'tomcat_jsp_upload' | 'phpunit_eval_stdin' | 'tplink_luci' | 'gpon_router' | 'mozi_dropper' | 'shell_dropper' | 'xxe' | 'path_traversal';
+
+/**
+ * ExploitCount
+ *
+ * A known exploit requests carried (exploit_name, schema.sql), and the latest of them.
+ */
+export type ExploitCount = {
+    exploit: Exploit;
+    /**
+     * Requests
+     */
+    requests: number;
+    /**
+     * Addresses
+     */
+    addresses: number;
+    /**
+     * Last Seen At
+     */
+    last_seen_at: string;
+    /**
+     * Latest Hit Id
+     */
+    latest_hit_id: number;
 };
 
 /**
@@ -355,6 +414,7 @@ export type HitDetail = {
      * Body Truncated
      */
     body_truncated: boolean;
+    exploit: Exploit | null;
 };
 
 /**
@@ -808,6 +868,14 @@ export type Patterns = {
      * Places
      */
     places: Array<MapPlace>;
+    /**
+     * Exploits
+     */
+    exploits: Array<ExploitCount>;
+    /**
+     * Downloads
+     */
+    downloads: Array<DownloadUrl>;
 };
 
 /**

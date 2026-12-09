@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { CATEGORIES } from '$lib/categories';
+	import { EXPLOITS } from '$lib/exploits';
 	import AddressTable from '$lib/components/AddressTable.svelte';
 	import CountryFlag from '$lib/components/CountryFlag.svelte';
 	import Heatmap from '$lib/components/Heatmap.svelte';
@@ -12,6 +13,8 @@
 		CategoryCount,
 		CountryCount,
 		CredentialCount,
+		DownloadUrl,
+		ExploitCount,
 		NetworkCount,
 		PathCount,
 		UserAgentCount
@@ -162,6 +165,54 @@
 		{#snippet name(row: PathCount)}
 			<code>{row.path}</code>
 			<small>{CATEGORIES[row.category].label}</small>
+		{/snippet}
+	</RankTable>
+</section>
+
+<section>
+	<h2>Exploits, by payload <small>this week</small></h2>
+	<p>
+		Requests carrying an attack on a published vulnerability, named from their payload by a list of
+		known signatures. None can work here: the honeypot runs none of the software they target.
+	</p>
+	<RankTable
+		rows={patterns.exploits}
+		heading="Exploit"
+		countHeading="Requests"
+		count={requests}
+		empty="No known exploits this week."
+	>
+		{#snippet name(row: ExploitCount)}
+			{EXPLOITS[row.exploit].label}
+			<small>
+				{EXPLOITS[row.exploit].description}
+				Latest:
+				<a href={resolve('/hits/[id=id]', { id: String(row.latest_hit_id) })}>
+					<time datetime={row.last_seen_at}>{formatUtc(row.last_seen_at)}</time>
+				</a>
+			</small>
+		{/snippet}
+	</RankTable>
+	<h3>What they tried to download</h3>
+	<p>
+		Where the commands in visitors' payloads fetch their malware from. Shown as text, not links:
+		don't visit them.
+	</p>
+	<RankTable
+		rows={patterns.downloads}
+		heading="URL"
+		countHeading="Requests"
+		count={requests}
+		empty="No downloads attempted this week."
+	>
+		{#snippet name(row: DownloadUrl)}
+			<code>{row.url}</code>
+			<small>
+				Latest:
+				<a href={resolve('/hits/[id=id]', { id: String(row.latest_hit_id) })}>
+					<time datetime={row.last_seen_at}>{formatUtc(row.last_seen_at)}</time>
+				</a>
+			</small>
 		{/snippet}
 	</RankTable>
 </section>

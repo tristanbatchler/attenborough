@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { CATEGORIES } from '$lib/categories';
+	import { EXPLOITS } from '$lib/exploits';
 	import { formatUtc, requestTarget } from '$lib/format';
 	import type { PageProps } from './$types';
 
@@ -51,6 +52,17 @@
 					<small>{CATEGORIES[hit.category].description} A guess from the path alone.</small>
 				</td>
 			</tr>
+			{#if hit.exploit !== null}
+				<tr>
+					<th scope="row">Exploit</th>
+					<td>
+						{EXPLOITS[hit.exploit].label}
+						<small>
+							{EXPLOITS[hit.exploit].description} Named from its payload by a list of known signatures.
+						</small>
+					</td>
+				</tr>
+			{/if}
 		</tbody>
 	</table>
 </figure>
