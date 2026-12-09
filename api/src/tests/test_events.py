@@ -300,6 +300,15 @@ HIDDEN = honeypot_pattern([HIDDEN_NAME, HIDDEN_IP])
             f"GET http://{HIDDEN_IP}/ HTTP/1.1",
             f"GET http://{HONEYPOT_PLACEHOLDER}/ HTTP/1.1",
         ),
+        # The address's other spellings: zero-padded, a reverse-DNS name, one number.
+        ("203.000.113.005", HONEYPOT_PLACEHOLDER),
+        ("203-0-113-5.dyn.isp.example", f"{HONEYPOT_PLACEHOLDER}.dyn.isp.example"),
+        ("host_203_0_113_5", f"host_{HONEYPOT_PLACEHOLDER}"),
+        ("http://3405803781/", f"http://{HONEYPOT_PLACEHOLDER}/"),
+        ("http://0xCB007105/", f"http://{HONEYPOT_PLACEHOLDER}/"),
+        # A password a wordlist made from the name.
+        (f"{HIDDEN_NAME}2025", f"{HONEYPOT_PLACEHOLDER}2025"),
+        (f"1{HIDDEN_NAME}", f"1{HONEYPOT_PLACEHOLDER}"),
     ],
 )
 def test_the_honeypots_own_names_are_hidden(text: str, shown: str):
@@ -307,7 +316,10 @@ def test_the_honeypots_own_names_are_hidden(text: str, shown: str):
 
 
 # Other addresses that merely contain them stay as sent.
-@pytest.mark.parametrize("text", [f"{HIDDEN_IP}0", f"1{HIDDEN_IP}", "example.org"])
+@pytest.mark.parametrize(
+    "text",
+    [f"{HIDDEN_IP}0", f"1{HIDDEN_IP}", "example.org", "203-0-113-50", "34058037810"],
+)
 def test_other_names_are_shown_as_sent(text: str):
     assert HIDDEN.sub(HONEYPOT_PLACEHOLDER, text) == text
 
