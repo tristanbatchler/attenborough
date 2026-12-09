@@ -15,9 +15,10 @@ import { authorBySlug, SITE_NAME } from '$lib/site/blog';
 
 // xmlrpc.php, as WordPress's (wp_xmlrpc_server, on IXR) answers it. The logins are the point:
 // wp.getUsersBlogs, alone or many to a system.multicall, is how most WordPress brute force guesses,
-// so every username and password in a request is reported (/ingest/logins/xmlrpc), which decides
-// which open. Every other call fails as a wrong login, as before. The body is recorded with the hit
-// like any other. Nothing a visitor sends is put into a response.
+// and others guess through any call that logs in first, such as metaWeblog.newPost. So every
+// username and password in a request is reported (/ingest/logins/xmlrpc), which decides which
+// open. Every other call fails as a wrong login, as before. The body is recorded with the hit like
+// any other. Nothing a visitor sends is put into a response.
 
 const RSD_QUERY = 'rsd';
 // Where the blog and this server are, as the RSD document and getUsersBlogs give them.
@@ -27,13 +28,58 @@ const XMLRPC_POST_ONLY = 'XML-RPC server accepts POST requests only.';
 const ALLOW_HEADER = 'allow';
 
 const MULTICALL = 'system.multicall';
-// The login calls, and where in their parameters the username is (the password follows it):
-// blogger.getUsersBlogs takes an app key first; wp.getUsersBlogs is it without one.
 // A login's parameters: the username, then the password.
 const CREDENTIAL_PARAMS = 2;
-const LOGIN_CALLS = new Map([
+// The calls that log in, and where in their parameters the username is, as wp_xmlrpc_server takes
+// them: the wp.* and metaWeblog.* calls and most mt.* ones after a blog or post id, the blogger.*
+// ones after an app key (and then a blog or post id). The getUsersBlogs calls are only a login, and
+// answer one that opens with the blog; the rest go no further than a login that opens (NOT_ALLOWED).
+// Where the username is, after a blog or post id, or after an app key and then an id.
+const AFTER_ID = 1;
+const AFTER_APP_KEY_AND_ID = 2;
+const USERS_BLOGS_CALLS = new Map([
 	['wp.getUsersBlogs', 0],
-	['blogger.getUsersBlogs', 1]
+	['blogger.getUsersBlogs', 1],
+	['metaWeblog.getUsersBlogs', 1]
+]);
+const LOGIN_CALLS = new Map([
+	...USERS_BLOGS_CALLS,
+	...[
+		'wp.getProfile',
+		'wp.getUsers',
+		'wp.getUser',
+		'wp.getOptions',
+		'wp.getPosts',
+		'wp.getPost',
+		'wp.newPost',
+		'wp.editPost',
+		'wp.deletePost',
+		'wp.getPages',
+		'wp.getCategories',
+		'wp.getTags',
+		'wp.getComments',
+		'wp.uploadFile',
+		'metaWeblog.newPost',
+		'metaWeblog.editPost',
+		'metaWeblog.getPost',
+		'metaWeblog.getRecentPosts',
+		'metaWeblog.getCategories',
+		'metaWeblog.newMediaObject',
+		'mt.getCategoryList',
+		'mt.getRecentPostTitles',
+		'mt.getPostCategories',
+		'mt.setPostCategories',
+		'mt.publishPost',
+		'blogger.getUserInfo'
+	].map((method) => [method, AFTER_ID] as const),
+	...[
+		'blogger.getPost',
+		'blogger.getRecentPosts',
+		'blogger.newPost',
+		'blogger.editPost',
+		'blogger.deletePost',
+		'metaWeblog.deletePost'
+	].map((method) => [method, AFTER_APP_KEY_AND_ID] as const)
 ]);
 // The elements of an XML-RPC call, and the members of a multicall's entry.
 const METHOD_CALL = 'methodCall';
@@ -92,6 +138,11 @@ const NOT_STRINGS = fault(
 	'The username and password arguments should be strings.'
 );
 const BAD_LOGIN = fault(constants.HTTP_STATUS_FORBIDDEN, 'Incorrect username or password.');
+// A login that opened, refused what it asked to do: the capability check every call makes next.
+const NOT_ALLOWED = fault(
+	constants.HTTP_STATUS_UNAUTHORIZED,
+	'Sorry, you are not allowed to do that.'
+);
 
 /** A value as IXR parses it: every scalar as its text, arrays, and structs by member name. */
 type Value = string | Value[] | Map<string, Value>;
@@ -198,8 +249,14 @@ function value(element: Element | undefined): Value {
 	return typed.text;
 }
 
+/** A call that logs in: its credentials, and whether it answers a login that opens with the blog. */
+interface Login {
+	credentials: Credentials;
+	usersBlogs: boolean;
+}
+
 /** One call to make: a fault already, or a login to report, whose outcome decides it. */
-type Call = Fault | Credentials;
+type Call = Fault | Login;
 
 function isFault(made: Call | XmlValue): made is Fault {
 	return typeof made === 'object' && !Array.isArray(made) && 'faultCode' in made;
@@ -225,7 +282,7 @@ function call(method: string, params: Value[]): Call {
 	if (typeof username !== 'string' || typeof password !== 'string') {
 		return NOT_STRINGS;
 	}
-	return { username, password };
+	return { credentials: { username, password }, usersBlogs: USERS_BLOGS_CALLS.has(method) };
 }
 
 /** Each call in a system.multicall, in order, as IXR's multiCall() takes them. */
@@ -244,13 +301,16 @@ function multicall(calls: Value | undefined): Call[] | Fault {
 }
 
 /** Which of `logins` open, in order; none if the API can't be asked. Waits out its tarpit. */
-async function attemptLogins(event: RequestEvent, logins: Credentials[]): Promise<boolean[]> {
+async function attemptLogins(event: RequestEvent, logins: Login[]): Promise<boolean[]> {
 	if (logins.length === 0) {
 		return [];
 	}
 	const result = await reportXmlrpcLogins({
 		...apiOptions(event),
-		body: { path: requestTarget(event).path, attempts: logins }
+		body: {
+			path: requestTarget(event).path,
+			attempts: logins.map((login) => login.credentials)
+		}
 	});
 	if (result.data === undefined) {
 		console.error('Failed to report XML-RPC logins', result.error);
@@ -372,7 +432,7 @@ export async function xmlrpc(event: RequestEvent): Promise<Response> {
 	}
 	const opened = await attemptLogins(
 		event,
-		calls.filter((made): made is Credentials => !isFault(made))
+		calls.filter((made): made is Login => !isFault(made))
 	);
 	let login = 0;
 	// Each call's result in a list of its own, or its fault as a struct (a copy: an interface
@@ -385,12 +445,18 @@ export async function xmlrpc(event: RequestEvent): Promise<Response> {
 	);
 }
 
-/** A call's result: its fault, the blogs of a login that opened, or a wrong login's fault. */
+/**
+ * A call's result: its fault, a wrong login's fault, or for a login that opened, the blogs
+ * (getUsersBlogs) or the refusal of what the call asked to do.
+ */
 function outcome(made: Call, opened: boolean): Fault | XmlValue {
 	if (isFault(made)) {
 		return made;
 	}
-	return opened ? usersBlogs(made.username) : BAD_LOGIN;
+	if (!opened) {
+		return BAD_LOGIN;
+	}
+	return made.usersBlogs ? usersBlogs(made.credentials.username) : NOT_ALLOWED;
 }
 
 function rsd(): Response {
