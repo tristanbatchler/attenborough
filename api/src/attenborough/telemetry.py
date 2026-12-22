@@ -21,6 +21,7 @@ from attenborough.db.enums import RouterGroup
 from attenborough.db.ops import db_conn_pool
 from attenborough.dependencies import get_request_origin
 from attenborough.geolocation import record_location
+from attenborough.storage import storage_guard
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +57,12 @@ async def record_hit(
     wasn't captured); only its first MAX_STORED_BODY_BYTES are stored. A visitor's address is
     located the first time it is seen (geolocation.py). A database failure is logged, never
     raised: the visitor's response has already been decided, and recording must not change it.
+    Nothing is recorded once the database is full (storage.py).
     """
     try:
         async with db_conn_pool.connection() as db_conn:
+            if not await storage_guard.has_space(db_conn):
+                return
             await queries.create_telemetry_hit(
                 db_conn,
                 ip_address=ip_address,

@@ -75,7 +75,7 @@ export const reportLogin = <ThrowOnError extends boolean = false>(options: Optio
  * Record every login one XML-RPC request made, and decide each as report_login does, except
  * that, as in WordPress (wp_xmlrpc_server::login, since 4.4), once one fails, the rest of the
  * request's logins fail without being checked: a multicall can't try many passwords at once.
- * Every one is recorded all the same; they are what the visitor tried.
+ * They are recorded all the same, being what the visitor tried, up to MAX_RECORDED_XMLRPC_LOGINS.
  */
 export const reportXmlrpcLogins = <ThrowOnError extends boolean = false>(options: Options<ReportXmlrpcLoginsData, ThrowOnError>): RequestResult<ReportXmlrpcLoginsResponses, ReportXmlrpcLoginsErrors, ThrowOnError> => (options.client ?? client).post<ReportXmlrpcLoginsResponses, ReportXmlrpcLoginsErrors, ThrowOnError>({
     url: '/ingest/logins/xmlrpc',
