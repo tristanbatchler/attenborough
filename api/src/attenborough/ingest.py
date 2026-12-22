@@ -15,9 +15,9 @@ from functools import cache
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends
 from psycopg import AsyncConnection
-from pydantic import Base64Bytes, BaseModel, Field
+from pydantic import AfterValidator, Base64Bytes, BaseModel, Field
 from starlette.status import HTTP_204_NO_CONTENT
 
 from attenborough import canaries, rules
@@ -25,9 +25,13 @@ from attenborough.db import queries
 from attenborough.db.enums import RouterGroup
 from attenborough.dependencies import DBConn, RequestOrigin
 from attenborough.rules import RenderedResponse, Request
+from attenborough.storage import require_space
 from attenborough.telemetry import record_hit
 
 router = APIRouter(prefix="/ingest", tags=[RouterGroup.INGEST])
+
+# On every endpoint that records something itself (record_hit checks for report_hit).
+_RECORDS = [Depends(require_space)]
 
 # The limits match what the decoy app's Node server accepts, so a report is never rejected for
 # describing a request the server really served. Node caps the request line and headers together
@@ -66,6 +70,31 @@ _WEAK_PASSWORDS_FILE = Path(__file__).with_name("weak_passwords.txt")
 # The fewest bytes a call in an XML-RPC body takes, so the most logins one can carry.
 _MIN_XMLRPC_CALL_BYTES = 128
 _MAX_XMLRPC_LOGINS = _MAX_BODY_BYTES // _MIN_XMLRPC_CALL_BYTES
+# How many of them are recorded: otherwise one request writes thousands of rows. The rest fail
+# unrecorded; the request's hit keeps its body and full size.
+MAX_RECORDED_XMLRPC_LOGINS = 100
+# The most characters stored of each text in a login or an install. Longer than any real one, and
+# short enough for install_attempts' indexes, whose entries PostgreSQL limits to 2704 bytes.
+MAX_STORED_TEXT = 512
+_NUL = "\0"
+_VISIBLE_NUL = "\\x00"
+
+
+def _storable(text: str) -> str:
+    """`text` as it is stored: cut to MAX_STORED_TEXT, and with NULs, which PostgreSQL's text can't
+    hold, shown as events.decode_body shows other unreadable bytes."""
+    return text.replace(_NUL, _VISIBLE_NUL)[:MAX_STORED_TEXT]
+
+
+# Text from a submitted form or call. Applied to logins and installs alike, so that a login still
+# matches the account an install created.
+_SubmittedText = Annotated[
+    str, Field(max_length=_MAX_BODY_BYTES), AfterValidator(_storable)
+]
+# The path it was submitted to; the request's hit keeps the whole of it.
+_SubmittedPath = Annotated[
+    str, Field(max_length=_MAX_REQUEST_LINE), AfterValidator(_storable)
+]
 
 
 def tarpit_delay_ms(previous_attempts: int) -> int:
@@ -111,21 +140,21 @@ class VisitVerdict(BaseModel):
 
 
 class Credentials(BaseModel):
-    username: str = Field(max_length=_MAX_BODY_BYTES)
-    password: str = Field(max_length=_MAX_BODY_BYTES)
+    username: _SubmittedText
+    password: _SubmittedText
 
 
 class LoginAttempt(Credentials):
     """Credentials a visitor submitted to one of the decoy app's login forms."""
 
-    path: str = Field(max_length=_MAX_REQUEST_LINE)
+    path: _SubmittedPath
 
 
 class XmlrpcLogins(BaseModel):
     """The credentials of every login call in one XML-RPC request (wp.getUsersBlogs, also inside
     system.multicall), in the order they were made."""
 
-    path: str = Field(max_length=_MAX_REQUEST_LINE)
+    path: _SubmittedPath
     attempts: list[Credentials] = Field(min_length=1, max_length=_MAX_XMLRPC_LOGINS)
 
 
@@ -155,11 +184,11 @@ class InstallAttempt(BaseModel):
     """A WordPress install the decoy app's installer accepted: the site and administrator account
     the visitor chose, as submitted. The installer has already checked them as WordPress does."""
 
-    path: str = Field(max_length=_MAX_REQUEST_LINE)
-    site_title: str = Field(max_length=_MAX_BODY_BYTES)
-    username: str = Field(max_length=_MAX_BODY_BYTES)
-    email: str = Field(max_length=_MAX_BODY_BYTES)
-    password: str = Field(max_length=_MAX_BODY_BYTES)
+    path: _SubmittedPath
+    site_title: _SubmittedText
+    username: _SubmittedText
+    email: _SubmittedText
+    password: _SubmittedText
 
 
 class InstallOutcome(BaseModel):
@@ -272,7 +301,7 @@ async def record_login(
     return recorded
 
 
-@router.post("/logins")
+@router.post("/logins", dependencies=_RECORDS)
 async def report_login(
     attempt: LoginAttempt, db_conn: DBConn, origin: RequestOrigin
 ) -> LoginOutcome:
@@ -293,25 +322,25 @@ async def report_login(
     )
 
 
-@router.post("/logins/xmlrpc")
+@router.post("/logins/xmlrpc", dependencies=_RECORDS)
 async def report_xmlrpc_logins(
     logins: XmlrpcLogins, db_conn: DBConn, origin: RequestOrigin
 ) -> XmlrpcLoginOutcome:
     """Record every login one XML-RPC request made, and decide each as report_login does, except
     that, as in WordPress (wp_xmlrpc_server::login, since 4.4), once one fails, the rest of the
     request's logins fail without being checked: a multicall can't try many passwords at once.
-    Every one is recorded all the same; they are what the visitor tried."""
+    They are recorded all the same, being what the visitor tried, up to MAX_RECORDED_XMLRPC_LOGINS."""
     address = str(origin)
     delay_ms = await _tarpit(db_conn, address)
     successes: list[bool] = []
     checked = True
-    # ponytail: one INSERT per login; a full 1 MiB multicall takes thousands. Batch if it matters.
-    for attempt in logins.attempts:
+    for attempt in logins.attempts[:MAX_RECORDED_XMLRPC_LOGINS]:
         recorded = await record_login(
             db_conn, address, logins.path, attempt, checked=checked
         )
         successes.append(recorded.was_fake_success)
         checked = recorded.was_fake_success
+    successes += [False] * (len(logins.attempts) - len(successes))
     return XmlrpcLoginOutcome(successes=successes, delay_ms=delay_ms)
 
 
@@ -329,7 +358,7 @@ def account_password(chosen: str) -> tuple[str, bool]:
     return generated, True
 
 
-@router.post("/installs")
+@router.post("/installs", dependencies=_RECORDS)
 async def report_install(
     install: InstallAttempt, db_conn: DBConn, origin: RequestOrigin
 ) -> InstallOutcome:
@@ -349,7 +378,7 @@ async def report_install(
     return InstallOutcome(generated_password=password if generated else None)
 
 
-@router.post("/canaries")
+@router.post("/canaries", dependencies=_RECORDS)
 async def issue_canary(
     leak: CanaryRequest, db_conn: DBConn, origin: RequestOrigin
 ) -> Canary:

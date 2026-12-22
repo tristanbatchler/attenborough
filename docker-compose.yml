@@ -59,6 +59,8 @@ services:
       <<: [*database, *admin]
       DB_USERNAME: ${DB_APP_USERNAME:?set DB_APP_USERNAME in .env}
       DB_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+      # Recording stops at this size, so visitors can't fill the host's disk.
+      DB_MAX_SIZE_MB: ${DB_MAX_SIZE_MB:-1536}
       HONEYPOT_ADDRESSES: ${HONEYPOT_ADDRESSES:?set HONEYPOT_ADDRESSES in .env}
       # Only the decoy may name a visitor in X-Forwarded-For: its fixed address below. Never `*`,
       # never a range: web shares no network with the decoy, but must not be trusted either.

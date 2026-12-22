@@ -35,19 +35,21 @@ export const init: ServerInit = () => {
 	apiBaseUrl();
 };
 
-/**
- * Whether the API has banned the visitor. If it can't say, the visitor is served as usual: an API
- * that is down never changes a visitor's response.
- */
 // The verdict when the API can't give one: serve the decoy's own page.
 const SERVE_AS_USUAL: VisitVerdict = { banned: false, rule_id: null, response: null };
+// The verdict on a banned visitor, from the API or remembered from it.
+const REFUSE: VisitVerdict = { banned: true, rule_id: null, response: null };
+// The visitors the API last said are banned, so that a ban holds while the API can't answer. It
+// grows only with bans an admin made.
+const bannedVisitors = new Set<string>();
 
 /**
  * How to answer the visit: refuse it (banned), serve a response rule's answer, or serve the decoy's
- * own page. If the API can't say, the visitor is served as usual: an API that is down never
- * changes a visitor's response.
+ * own page. If the API can't say, a visitor it last said was banned stays banned, and anyone else is
+ * served as usual.
  */
 async function judge(event: RequestEvent, visit: Visit): Promise<VisitVerdict> {
+	const address = event.getClientAddress();
 	const result = await judgeVisit({
 		...apiOptions(event),
 		body: { method: visit.method, path: visit.path, query: visit.query, headers: visit.headers },
@@ -55,7 +57,12 @@ async function judge(event: RequestEvent, visit: Visit): Promise<VisitVerdict> {
 	});
 	if (result.data === undefined) {
 		console.error('Failed to ask how to answer a visit', result.error);
-		return SERVE_AS_USUAL;
+		return bannedVisitors.has(address) ? REFUSE : SERVE_AS_USUAL;
+	}
+	if (result.data.banned) {
+		bannedVisitors.add(address);
+	} else {
+		bannedVisitors.delete(address);
 	}
 	return result.data;
 }

@@ -63,6 +63,7 @@ __all__: collections.abc.Sequence[str] = (
     "delete_session",
     "drop_public_schema",
     "get_active_ip_ban",
+    "get_database_size",
     "get_hit",
     "get_hit_exploit",
     "get_hits_by_ids",
@@ -1267,6 +1268,10 @@ FROM generate_series(%(p6)s::int + 1, %(p6)s::int + %(p7)s::int) n
 ORDER BY n
 """
 
+GET_DATABASE_SIZE: typing.Final[typing.LiteralString] = """-- name: GetDatabaseSize :one
+SELECT pg_database_size(current_database())::bigint AS size
+"""
+
 
 class QueryResults[T]:
     __slots__ = ("_conn", "_cursor", "_decode_hook", "_iterator", "_params", "_sql")
@@ -1876,3 +1881,10 @@ async def seed_hits(conn: ConnectionLike, *, first_address: str, busy_share: flo
 
 async def seed_login_attempts(conn: ConnectionLike, *, first_address: str, busy_share: float, addresses: int, days: int, total: int, start: int, count: int) -> None:
     await conn.execute(SEED_LOGIN_ATTEMPTS, {"p1": first_address, "p2": busy_share, "p3": addresses, "p4": days, "p5": total, "p6": start, "p7": count})
+
+
+async def get_database_size(conn: ConnectionLike) -> int | None:
+    row = await (await conn.execute(GET_DATABASE_SIZE)).fetchone()
+    if row is None:
+        return None
+    return row[0]

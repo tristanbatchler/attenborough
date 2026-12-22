@@ -808,3 +808,7 @@ SELECT
         + (n::float8 / sqlc.arg(total)::int) * make_interval(days => sqlc.arg(days)::int)
 FROM generate_series(sqlc.arg(start)::int + 1, sqlc.arg(start)::int + sqlc.arg(count)::int) n
 ORDER BY n;
+
+-- The whole database's size on disk, in bytes (storage.py).
+-- name: GetDatabaseSize :one
+SELECT pg_database_size(current_database())::bigint AS size;

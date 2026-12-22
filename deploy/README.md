@@ -3,7 +3,7 @@
 Attenborough runs on one host that also runs other services. Docker Compose runs the three apps, while nginx and PostgreSQL run on the host itself. This is how to set it up, update it, check it and recover it. The design and the reasons behind it are in `../docs/plan-first-field-season.md`.
 
 ```
-internet ─▶ nginx (host) ─┬─ any name, the bare IP, the decoy's domain ─▶ /run/attenborough/decoy/decoy.sock ─▶ decoy ─┐
+internet ─▶ nginx (host) ─┬─ the decoy's domain (any other name: no answer) ─▶ /run/attenborough/decoy/decoy.sock ─▶ decoy ─┐
                           │                                                                                          ├─▶ api ─▶ /var/run/postgresql ─▶ PostgreSQL (host)
 Cloudflare ─▶ nginx ──────┴─ the exhibit's domain (Cloudflare's addresses only) ─▶ /run/attenborough/web/web.sock ─▶ web ┘
 ```
@@ -66,7 +66,7 @@ Run from the repository's root on the host, e.g. `~/attenborough`, cloned from G
 
    certbot's timer renews the decoy's certificate through the same directory, and reloads nginx. Each issuance is published in the Certificate Transparency logs, which scanners watch for new names: that is the decoy's main advertisement, and why it has a certificate of its own rather than a wildcard shared with other names.
 
-   The site makes the decoy nginx's `default_server` on ports 80 and 443: every request that matches no other site on this host now reaches the decoy, instead of the first site in `sites-enabled`. No other site may also claim `default_server`.
+   The site makes the decoy nginx's `default_server` on ports 80 and 443: every request that matches no other site on this host now gets no answer (444), instead of the first site in `sites-enabled`. No other site may also claim `default_server`.
 
 6. **The geolocation databases.** DB-IP's free City Lite and ASN Lite (CC BY 4.0), which the API reads from `/var/lib/attenborough/geoip`, mounted read-only (`../api/README.md`, "Geolocation"). The API refuses to start without them. Download them now, and every month from root's crontab, on the 3rd (DB-IP publishes at the start of the month); the script restarts the API to open the new ones:
 
@@ -129,10 +129,10 @@ From a machine **outside** the host's network (a phone's hotspot will do), with 
 # Nothing but nginx answers: every other port is closed or filtered.
 nc -zv -w 3 <public IP> 8000; nc -zv -w 3 <public IP> 5432
 
-# The decoy answers on its domain and on the bare IP, over HTTP and HTTPS, and looks like PHP on nginx.
+# The decoy answers on its domain only, over HTTP and HTTPS, and looks like PHP on nginx.
 curl -s  http://<decoy domain>/wp-login.php | grep -E '<script|_app|svelte|<!--'   # prints nothing
-curl -sk https://<public IP>/wp-login.php    | grep -E '<script|_app|svelte|<!--'   # prints nothing
-curl -sI http://<public IP>/ | grep -i '^server'                                     # "Server: nginx", no version
+curl -sI http://<decoy domain>/ | grep -i '^server'                                  # "Server: nginx", no version
+curl -sk https://<public IP>/ -o /dev/null -w '%{http_code}\n'                       # 000: the bare IP gets no answer
 
 # A forged X-Forwarded-For is never recorded as the visitor's address.
 curl -s -o /dev/null -H 'X-Forwarded-For: 203.0.113.99' -H 'X-Real-IP: 203.0.113.98' https://<decoy domain>/wp-login.php
@@ -150,5 +150,5 @@ curl -sk --resolve <exhibit domain>:443:<public IP> https://<exhibit domain>/ -o
 ## What this setup doesn't do
 
 - **No automatic backups.** Take a `pg_dump` before migrations (above); the honeypot's data is otherwise only in the one database.
-- **No retention.** Every hit, body and login attempt is kept. A hit stores at most 64 KiB of its body. Watch the database's size (`SELECT pg_size_pretty(pg_database_size('attenborough'))`) and the host's disk, especially in the first weeks.
+- **No retention.** Every hit, body and login attempt is kept, until the database reaches `DB_MAX_SIZE_MB` (`.env`): then nothing more is recorded, and the API logs an error saying so, until you raise the limit or make room. A hit stores at most 64 KiB of its body. Watch the database's size (`SELECT pg_size_pretty(pg_database_size('attenborough'))`) and the host's disk, especially in the first weeks.
 - **Cloudflare's ranges change rarely, but they do.** They are listed in `nginx/attenborough.conf` (from https://www.cloudflare.com/ips/, with the date fetched). If Cloudflare adds one, readers routed through it get no answer until the list is updated.

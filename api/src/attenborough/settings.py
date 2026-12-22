@@ -57,6 +57,9 @@ class _Settings(BaseSettings):
     DB_MIN_POOL_SIZE: int = Field(default=5, ge=1)
     DB_MAX_POOL_SIZE: int = Field(default=20, ge=1)
     DB_POOL_TIMEOUT_SECONDS: int = Field(default=30, gt=0)
+    # Nothing more is recorded once the database is this big (storage.py), so visitors can't fill the
+    # disk it shares with the host's other services. Leave room for PostgreSQL's WAL (max_wal_size).
+    DB_MAX_SIZE_MB: int = Field(default=1536, ge=1)
     APP_MAX_PAGE_TAKE: int = Field(default=200, ge=1)
     APP_DEFAULT_PAGE_TAKE: int = Field(default=20, ge=1)
     # Every name and address the honeypot answers on (its domains and public IPs, past ones too),

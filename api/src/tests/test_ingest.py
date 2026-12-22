@@ -10,6 +10,8 @@ from pydantic import BaseModel, ValidationError
 from attenborough.db import queries
 from attenborough.ingest import (
     AUTHORS,
+    MAX_RECORDED_XMLRPC_LOGINS,
+    MAX_STORED_TEXT,
     TARPIT_FREE_ATTEMPTS,
     TARPIT_MAX_DELAY_MS,
     TARPIT_STEP_MS,
@@ -268,3 +270,28 @@ async def test_an_xmlrpc_request_records_every_login_but_checks_none_after_one_f
             db_conn, ip_address=TEST_IP, since=datetime.min.replace(tzinfo=UTC)
         )
         assert (after or 0) - (before or 0) == 3
+
+
+@pytest.mark.anyio
+async def test_an_xmlrpc_request_records_only_so_many_logins(db_conn: AsyncConnection):
+    sent = MAX_RECORDED_XMLRPC_LOGINS + 5
+    since = datetime.min.replace(tzinfo=UTC)
+    async with db_conn.transaction(force_rollback=True):
+        before = await queries.count_login_attempts_since(
+            db_conn, ip_address=TEST_IP, since=since
+        )
+        outcome = await report_xmlrpc_logins(
+            xmlrpc_logins(attempts=sent), db_conn, IPv4Address(TEST_IP)
+        )
+        after = await queries.count_login_attempts_since(
+            db_conn, ip_address=TEST_IP, since=since
+        )
+    assert outcome.successes == [False] * sent
+    assert (after or 0) - (before or 0) == MAX_RECORDED_XMLRPC_LOGINS
+
+
+def test_submitted_text_is_cut_and_its_nuls_are_visible():
+    attempt = login(path=FILLER * 9000, username="admin\0", password=FILLER * 9000)
+    assert attempt.username == "admin\\x00"
+    assert len(attempt.password) == len(attempt.path) == MAX_STORED_TEXT
+    assert len(install(username=FILLER * 9000).username) == MAX_STORED_TEXT
