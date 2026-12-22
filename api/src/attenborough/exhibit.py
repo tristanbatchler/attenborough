@@ -1,6 +1,7 @@
 """The public exhibit: what visitors did, read-only. Only honeypot traffic is shown, never the
 exhibit's or the system's own requests."""
 
+from asyncio import Semaphore
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -41,9 +42,19 @@ _MAX_CURSOR_LENGTH = 256
 # The longest search query, and how long one may run before it is cancelled.
 _MAX_QUERY_LENGTH = 1000
 _SEARCH_TIMEOUT_MS = 3000
+# How many searches run at once. Each holds a database connection while it runs, and the decoy's
+# reports need the pool's others (DB_MAX_POOL_SIZE).
+MAX_SEARCHES = 4
+_searches = Semaphore(MAX_SEARCHES)
+_SEARCH_PARAMETER = ("query", "q")
+_TOO_BUSY = {
+    "type": "search_busy",
+    "loc": _SEARCH_PARAMETER,
+    "msg": "Too many searches are running. Try again in a few seconds.",
+}
 _TOO_SLOW = {
     "type": "search_timeout",
-    "loc": ("query", "q"),
+    "loc": _SEARCH_PARAMETER,
     "msg": "This search took too long. Narrow it, with a date range for instance.",
 }
 
@@ -128,8 +139,11 @@ async def list_recent_events(
             limit=paging.limit,
         )
         return await paging.page_of(db_conn, rows)
+    # Refused, not queued: a waiting search would hold its connection too.
+    if _searches.locked():
+        raise RequestValidationError([_TOO_BUSY])
     try:
-        async with db_conn.transaction():
+        async with _searches, db_conn.transaction():
             await queries.configure_search(db_conn, milliseconds=_SEARCH_TIMEOUT_MS)
             rows = await Search.parse(paging.q).run(db_conn, cursor, paging.limit)
     except QueryCanceled:
